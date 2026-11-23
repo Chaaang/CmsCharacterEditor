@@ -1,5 +1,5 @@
 import 'dart:async';
-import 'dart:typed_data';
+import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:cms/state/models.dart';
@@ -8,6 +8,7 @@ import 'package:cms/widgets/my_loading.dart';
 import 'package:cms/widgets/my_message.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:niimbot_label_printer/niimbot_label_printer.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -28,19 +29,84 @@ class _QRPageState extends State<QRPage> {
   // Password to access home - you can change this
   static const String _password = '8833';
 
-  final NiimbotLabelPrinter _niimbotLabelPrinterPlugin = NiimbotLabelPrinter();
+  static const double _printerDpi = 203;
+  static const double _millimetersPerInch = 25.4;
+  // The B3S printhead is 72 mm (576 dots) wide; wider labels are clipped to it.
+  static const int _maxPrintWidthDots = 576;
+  static const double _contentGap = 8;
+  static const double _minimumEdgePadding = 8;
+  static const double _minimumFontSizeDots = 16;
+  static const double _capitalHeightRatio = 0.7;
+  static const double _defaultFontSizeMm = 2.5;
+  // Defaults match the physical labels loaded in the B3S.
+  static const double _defaultPaperWidthMm = 50;
+  static const double _defaultPaperHeightMm = 80;
+  static const double _defaultQrSizeMm = 40;
 
-  // Label dimensions (in pixels, assuming 8 pixels per mm)
+  final NiimbotLabelPrinter _niimbotLabelPrinterPlugin = NiimbotLabelPrinter();
+  final TextEditingController _paperWidthController = TextEditingController(
+    text: '$_defaultPaperWidthMm',
+  );
+  final TextEditingController _paperHeightController = TextEditingController(
+    text: '$_defaultPaperHeightMm',
+  );
+  final TextEditingController _qrSizeController = TextEditingController(
+    text: '$_defaultQrSizeMm',
+  );
 
   List<BluetoothDevice> _devices = [];
   String macConnection = '';
   String deviceName = '';
   bool connecting = false;
+  bool _isPrinting = false;
+  bool rotate = false;
+  bool invertColor = false;
+  int density = 5;
+  int labelType = 1;
+
+  int _millimetersToDots(double millimeters) {
+    return ((millimeters / _millimetersPerInch) * _printerDpi).round();
+  }
+
+  double _dotsToMillimeters(int dots) {
+    return dots / _printerDpi * _millimetersPerInch;
+  }
 
   @override
   void initState() {
     super.initState();
-    //_loadLastConnectedPrinter();
+    macConnection = PrinterState.connectedMacAddress ?? '';
+    deviceName = PrinterState.connectedPrinterName ?? 'Not Connected';
+  }
+
+  @override
+  void dispose() {
+    _paperWidthController.dispose();
+    _paperHeightController.dispose();
+    _qrSizeController.dispose();
+    super.dispose();
+  }
+
+  ({double widthMm, double heightMm, double qrSizeMm}) _readPaperSettings() {
+    final widthMm =
+        double.tryParse(_paperWidthController.text.trim()) ??
+        _defaultPaperWidthMm;
+    final heightMm =
+        double.tryParse(_paperHeightController.text.trim()) ??
+        _defaultPaperHeightMm;
+    final qrSizeMm =
+        double.tryParse(_qrSizeController.text.trim()) ?? _defaultQrSizeMm;
+
+    if (widthMm <= 0 || heightMm <= 0 || qrSizeMm <= 0) {
+      throw StateError('Paper width, height and QR size must be greater than 0.');
+    }
+    if (widthMm > 72) {
+      throw StateError(
+        'Paper width cannot exceed 72 mm (B3S printhead maximum).',
+      );
+    }
+
+    return (widthMm: widthMm, heightMm: heightMm, qrSizeMm: qrSizeMm);
   }
 
   // Load the last connected printer from paired devices
@@ -265,6 +331,7 @@ class _QRPageState extends State<QRPage> {
                             style: TextStyle(color: Colors.blue),
                           ),
                   onTap: () async {
+                    if (connecting) return;
                     setState(() {
                       connecting = true;
                     });
@@ -439,277 +506,282 @@ class _QRPageState extends State<QRPage> {
       return;
     }
 
+    if (_isPrinting) return;
+    setState(() => _isPrinting = true);
+    var loadingIsVisible = false;
+
     try {
-      // Check if printer is connected
-      bool isConnected = await _niimbotLabelPrinterPlugin.isConnected();
-
-      // If not connected, show printer selection dialog
+      final isConnected = await _niimbotLabelPrinterPlugin.isConnected();
       if (!isConnected) {
-        final connected = await selectPrinter();
-        if (!connected) {
-          return; // User cancelled or connection failed
-        }
-        // Verify connection after selection
-        isConnected = await _niimbotLabelPrinterPlugin.isConnected();
-        if (!isConnected) {
-          MessageUtils.showErrorMessage(
-            context,
-            'Failed to connect to printer. Please try again.',
-          );
-          return;
-        }
-      }
-
-      // Show loading dialog
-      LoadingDialog.show(context);
-
-      double dpi = 203;
-      double mmPerInch = 25.4;
-
-      double paperWidthMm = (60).toDouble();
-      double paperHeightMm = (40).toDouble();
-
-      int calculateWidth = ((paperWidthMm / mmPerInch) * dpi).round();
-      int calculateHeight = ((paperHeightMm / mmPerInch) * dpi).round();
-
-      // Generate QR code image centered on label using user-provided dimensions
-      ui.Image labelImage = await generateCenteredQRCodeImage(
-        widget.url,
-        characterDesign: widget.characterDesign,
-        labelWidth: calculateWidth,
-        labelHeight: calculateHeight,
-      );
-
-      //Make it more good looking
-      labelImage = await convertToBlackAndWhite(labelImage);
-
-      // Convert image to rawRgba format (required by Niimbot printer)
-      ByteData? byteData = await labelImage.toByteData(
-        format: ui.ImageByteFormat.rawRgba,
-      );
-
-      if (byteData == null) {
-        LoadingDialog.hide(context);
-        MessageUtils.showErrorMessage(context, 'Failed to process image data.');
-        return;
-      }
-
-      List<int> bytesImage = byteData.buffer.asUint8List().toList();
-
-      // Create print data for Niimbot printer
-      Map<String, dynamic> datosImagen = {
-        "bytes": bytesImage,
-        "width": labelImage.width,
-        "height": labelImage.height,
-        "rotate": false,
-        "invertColor": false,
-        "density": 5, // Print density (1-5, higher = darker)
-        "labelType": 1, // Label type
-      };
-
-      PrintData printData = PrintData.fromMap(datosImagen);
-
-      // Send to printer with timeout
-      var result = await _niimbotLabelPrinterPlugin
-          .send(printData)
-          .timeout(const Duration(seconds: 10));
-
-      if (result == false) {
-        print('Printing failed.');
-      } else {
-        print('Printing successful.');
-      }
-
-      // Verify connection after printing
-      bool checkConnection = await _niimbotLabelPrinterPlugin.isConnected();
-
-      LoadingDialog.hide(context);
-
-      if (!checkConnection) {
-        // Printer disconnected, show printer selection dialog
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Printer disconnected. Please reconnect to continue.',
-            ),
-            backgroundColor: Colors.orange,
-            duration: Duration(seconds: 2),
-          ),
+        throw StateError(
+          'Printer is not connected. Use the printer icon to connect first.',
         );
-        final reconnected = await selectPrinter();
+      }
+      if (!mounted) return;
 
-        if (reconnected) {
-          MessageUtils.showSuccessMessage(
-            context,
-            'QR Code printed successfully! (Reconnected to printer)',
-          );
-        } else {
-          MessageUtils.showErrorMessage(
-            context,
-            'QR Code printed but printer disconnected. Please reconnect to print again.',
-          );
-        }
-      } else {
+      LoadingDialog.show(context);
+      loadingIsVisible = true;
+      await _printQrLabelInternal(widget.url);
+      if (mounted) {
+        LoadingDialog.hide(context);
+        loadingIsVisible = false;
         MessageUtils.showSuccessMessage(
           context,
           'QR Code printed successfully!',
         );
       }
-    } catch (e) {
-      LoadingDialog.hide(context);
-
-      // Check if error is due to disconnection, show printer selection dialog
-      final bool isConnected = await _niimbotLabelPrinterPlugin.isConnected();
-      if (!isConnected) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Printing failed. Printer disconnected. Please reconnect.',
-            ),
-            backgroundColor: Colors.orange,
-            duration: Duration(seconds: 2),
-          ),
-        );
-        final reconnected = await selectPrinter();
-
-        if (reconnected) {
-          MessageUtils.showErrorMessage(
-            context,
-            'Printing failed but printer reconnected. Please try printing again.',
-          );
-        } else {
-          MessageUtils.showErrorMessage(
-            context,
-            'Printing failed: ${e.toString()}. Please reconnect to printer.',
-          );
-        }
+    } on StateError catch (error) {
+      if (mounted) {
+        if (loadingIsVisible) LoadingDialog.hide(context);
+        MessageUtils.showErrorMessage(context, error.message);
+      }
+    } catch (error) {
+      if (mounted) {
+        if (loadingIsVisible) LoadingDialog.hide(context);
+        MessageUtils.showErrorMessage(context, 'Printing failed: $error');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isPrinting = false);
       } else {
-        MessageUtils.showErrorMessage(
-          context,
-          'Printing failed: ${e.toString()}',
-        );
+        _isPrinting = false;
       }
     }
   }
 
-  Future<ui.Image> generateQRCodeImage(String qrData) async {
-    final qrValidationResult = QrValidator.validate(
+  Future<void> _printQrLabelInternal(String qrData) async {
+    ui.Image? labelImage;
+    ui.Image? blackAndWhiteImage;
+    try {
+      final settings = _readPaperSettings();
+      final paperWidthDots = min(
+        _millimetersToDots(settings.widthMm),
+        _maxPrintWidthDots,
+      );
+      final paperHeightDots = _millimetersToDots(settings.heightMm);
+
+      labelImage = await createLabelImage(
+        qrData: qrData,
+        paperWidth: paperWidthDots,
+        paperHeight: paperHeightDots,
+        qrSizeMm: settings.qrSizeMm,
+      );
+      blackAndWhiteImage = await convertToBlackAndWhite(labelImage);
+
+      final byteData = await blackAndWhiteImage.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (byteData == null) {
+        throw StateError('Could not create print data.');
+      }
+
+      final printData = PrintData(
+        data: byteData.buffer.asUint8List().toList(),
+        width: blackAndWhiteImage.width,
+        height: blackAndWhiteImage.height,
+        rotate: rotate,
+        invertColor: invertColor,
+        density: density,
+        labelType: labelType,
+      );
+
+      debugPrint(
+        'NIIMBOT SEND: '
+        'paper=${settings.widthMm}x${settings.heightMm}mm, '
+        'qr=${settings.qrSizeMm}mm, '
+        'width=${printData.width}, '
+        'height=${printData.height}, '
+        'rotate=${printData.rotate}, '
+        'invert=${printData.invertColor}, '
+        'density=${printData.density}, '
+        'labelType=${printData.labelType}, '
+        'bytes=${printData.data.length}',
+      );
+
+      // This is the only send() call in the page's active print path.
+      final printed = await _niimbotLabelPrinterPlugin
+          .send(printData)
+          .timeout(const Duration(seconds: 25));
+      if (!printed) {
+        throw StateError('The printer did not confirm the label.');
+      }
+    } on PlatformException catch (error) {
+      switch (error.code) {
+        case 'NO_PAPER':
+          throw StateError('The printer has no paper.');
+        case 'COVER_OPEN':
+          throw StateError('The printer cover is open.');
+        case 'PRINTER_BUSY':
+          throw StateError('The printer is busy.');
+        case 'PRINT_TIMEOUT':
+          throw StateError('The printer did not finish the label.');
+        case 'NOT_CONNECTED':
+          throw StateError('The printer is not connected.');
+        default:
+          throw StateError(error.message ?? 'Printing failed: ${error.code}');
+      }
+    } on TimeoutException {
+      throw StateError('The printer did not respond.');
+    } finally {
+      blackAndWhiteImage?.dispose();
+      labelImage?.dispose();
+    }
+  }
+
+  ui.Paragraph _buildParagraph(String text, ui.TextStyle style, int width) {
+    final paragraphStyle = ui.ParagraphStyle(textAlign: TextAlign.center);
+    final paragraphBuilder = ui.ParagraphBuilder(paragraphStyle)
+      ..pushStyle(style)
+      ..addText(text);
+    final paragraph = paragraphBuilder.build();
+    paragraph.layout(ui.ParagraphConstraints(width: width.toDouble()));
+    return paragraph;
+  }
+
+  Future<ui.Image> generateQRCodeImage(String qrData, int size) async {
+    final validation = QrValidator.validate(
       data: qrData,
       version: QrVersions.auto,
-      errorCorrectionLevel: QrErrorCorrectLevel.M,
+      errorCorrectionLevel: QrErrorCorrectLevel.L,
     );
-
-    if (qrValidationResult.status != QrValidationStatus.valid) {
-      throw Exception('QR code generation failed');
+    if (validation.status != QrValidationStatus.valid) {
+      throw StateError('Invalid QR data.');
     }
 
     final painter = QrPainter.withQr(
-      qr: qrValidationResult.qrCode!,
-      color: Colors.black,
-      emptyColor: Colors.white,
+      qr: validation.qrCode!,
       gapless: true,
+      eyeStyle: const QrEyeStyle(
+        eyeShape: QrEyeShape.square,
+        color: Colors.black,
+      ),
+      dataModuleStyle: const QrDataModuleStyle(
+        dataModuleShape: QrDataModuleShape.square,
+        color: Colors.black,
+      ),
     );
-
-    // Generate QR code image - size optimized for label printer
-    // 200x200 pixels works well for most label sizes
-    return painter.toImage(200);
+    return painter.toImage(size.toDouble());
   }
 
-  /// Generates a label image with QR code centered on it
-  Future<ui.Image> generateCenteredQRCodeImage(
-    String qrData, {
-    required CharacterDesign characterDesign,
-    required int labelWidth,
-    required int labelHeight,
+  /// Builds a full-label bitmap like qrphoto: opaque white paper, QR + optional
+  /// text centered as one content block (not each item separately).
+  Future<ui.Image> createLabelImage({
+    required String qrData,
+    required int paperWidth,
+    required int paperHeight,
+    required double qrSizeMm,
   }) async {
-    // Generate the QR code image
-    ui.Image qrImage = await generateQRCodeImage(qrData);
+    final availableWidth = max(
+      1,
+      (paperWidth - (_minimumEdgePadding * 2)).floor(),
+    );
+    final availableHeight = max(
+      1,
+      (paperHeight - (_minimumEdgePadding * 2)).floor(),
+    );
 
-    // Create a canvas for the full label
+    final fontSize = max(
+      _minimumFontSizeDots,
+      _millimetersToDots(_defaultFontSizeMm / _capitalHeightRatio).toDouble(),
+    );
+    final textStyle = ui.TextStyle(
+      color: Colors.black,
+      fontSize: fontSize,
+      fontWeight: ui.FontWeight.w900,
+    );
+    final textOutlineStyle = ui.TextStyle(
+      fontSize: fontSize,
+      fontWeight: ui.FontWeight.w900,
+      foreground: Paint()
+        ..color = Colors.black
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = max(1.5, fontSize / 14)
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    final texts = <String>[
+      if (widget.characterDesign.characterName.trim().isNotEmpty)
+        widget.characterDesign.characterName.trim(),
+      if (widget.characterDesign.userName.trim().isNotEmpty)
+        widget.characterDesign.userName.trim(),
+    ];
+    final paragraphs = [
+      for (final text in texts)
+        _buildParagraph(text, textStyle, availableWidth),
+    ];
+    final outlineParagraphs = [
+      for (final text in texts)
+        _buildParagraph(text, textOutlineStyle, availableWidth),
+    ];
+
+    final qrSize = _millimetersToDots(qrSizeMm);
+    final maxQrDots = min(availableWidth, availableHeight);
+    if (qrSize > maxQrDots) {
+      final maxQrMm = max(0, _dotsToMillimeters(maxQrDots).floor());
+      throw StateError(
+        'The QR size is ${qrSizeMm.toStringAsFixed(0)} mm, but the biggest QR '
+        'that fits on this label is $maxQrMm mm.',
+      );
+    }
+
+    var textBlockHeight = 0.0;
+    var visibleLineCount = 0;
+    for (final paragraph in paragraphs) {
+      final nextHeight = textBlockHeight + _contentGap + paragraph.height;
+      if (qrSize + nextHeight > availableHeight) break;
+      textBlockHeight = nextHeight;
+      visibleLineCount++;
+    }
+
+    final qrImage = await generateQRCodeImage(qrData, qrSize);
+    final totalContentHeight = qrSize + textBlockHeight;
+
     final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-
-    // Fill background with white
-    final backgroundPaint = Paint()..color = Colors.white;
+    final canvas = Canvas(
+      recorder,
+      Rect.fromLTWH(0, 0, paperWidth.toDouble(), paperHeight.toDouble()),
+    );
     canvas.drawRect(
-      Rect.fromLTWH(0, 0, labelWidth.toDouble(), labelHeight.toDouble()),
-      backgroundPaint,
+      Rect.fromLTWH(0, 0, paperWidth.toDouble(), paperHeight.toDouble()),
+      Paint()..color = Colors.white,
     );
 
-    // Create text for character name and username above QR code
-    final greetingText = characterDesign.characterName;
-    final textStyle = const TextStyle(
-      color: Colors.black,
-      fontSize: 20,
-      fontWeight: FontWeight.bold,
+    // Centre the complete visible content block, matching qrphoto.
+    var currentY = ((paperHeight - totalContentHeight) / 2).floorToDouble();
+
+    canvas.drawImage(
+      qrImage,
+      Offset(
+        ((paperWidth - qrSize) / 2).floorToDouble(),
+        currentY.floorToDouble(),
+      ),
+      Paint()..filterQuality = FilterQuality.none,
     );
-    final textPainter = TextPainter(
-      text: TextSpan(text: greetingText, style: textStyle),
-      textDirection: TextDirection.ltr,
-      textAlign: TextAlign.center,
-    );
-    textPainter.layout(maxWidth: labelWidth.toDouble());
+    currentY += qrSize;
 
-    // Create text for username below QR code
-    final userNameText = characterDesign.userName;
-    final userNameTextStyle = const TextStyle(
-      color: Colors.black,
-      fontSize: 20,
-      fontWeight: FontWeight.normal,
-    );
-    final userNameTextPainter = TextPainter(
-      text: TextSpan(text: userNameText, style: userNameTextStyle),
-      textDirection: TextDirection.ltr,
-      textAlign: TextAlign.center,
-    );
-    userNameTextPainter.layout(maxWidth: labelWidth.toDouble());
+    final textX = (paperWidth - availableWidth) / 2;
+    for (var i = 0; i < visibleLineCount; i++) {
+      currentY += _contentGap;
+      canvas.drawParagraph(outlineParagraphs[i], Offset(textX, currentY));
+      canvas.drawParagraph(paragraphs[i], Offset(textX, currentY));
+      currentY += paragraphs[i].height;
+    }
 
-    // Calculate spacing between elements (15 pixels)
-    const spacing = 15.0;
-    final qrSize = qrImage.width.toDouble();
-
-    // Total height needed: top text + spacing + QR code + spacing + username
-    final totalContentHeight =
-        textPainter.height +
-        spacing +
-        qrSize +
-        spacing +
-        userNameTextPainter.height;
-
-    // Calculate starting Y position to center everything vertically
-    final startY = (labelHeight - totalContentHeight) / 2;
-
-    // Calculate position for top text (centered horizontally)
-    final textXOffset = (labelWidth - textPainter.width) / 2;
-    final textYOffset = startY;
-
-    // Draw the greeting text above QR code
-    textPainter.paint(canvas, Offset(textXOffset, textYOffset));
-
-    // Calculate position to center the QR code horizontally
-    final xOffset = (labelWidth - qrSize) / 2;
-    final qrYOffset = startY + textPainter.height + spacing;
-
-    // Draw the QR code centered on the canvas
-    canvas.drawImage(qrImage, Offset(xOffset, qrYOffset), Paint());
-
-    // Calculate position for username text below QR code (centered horizontally)
-    final userNameXOffset = (labelWidth - userNameTextPainter.width) / 2;
-    final userNameYOffset = qrYOffset + qrSize + spacing;
-
-    // Draw the username text below the QR code
-    userNameTextPainter.paint(canvas, Offset(userNameXOffset, userNameYOffset));
-
-    // Convert canvas to image
     final picture = recorder.endRecording();
-    final labelImage = await picture.toImage(labelWidth, labelHeight);
-
-    return labelImage;
+    try {
+      return await picture.toImage(paperWidth, paperHeight);
+    } finally {
+      picture.dispose();
+      qrImage.dispose();
+    }
   }
 
   Future<ui.Image> convertToBlackAndWhite(ui.Image image) async {
     final byteData = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-    final Uint8List pixels = byteData!.buffer.asUint8List();
+    if (byteData == null) {
+      throw StateError('Could not read label pixels.');
+    }
+    final Uint8List pixels = byteData.buffer.asUint8List();
 
     for (int i = 0; i < pixels.length; i += 4) {
       final r = pixels[i];
@@ -722,7 +794,7 @@ class _QRPageState extends State<QRPage> {
       pixels[i] = bw; // R
       pixels[i + 1] = bw; // G
       pixels[i + 2] = bw; // B
-      // Alpha remains unchanged
+      pixels[i + 3] = 255;
     }
 
     final completer = Completer<ui.Image>();
@@ -734,6 +806,34 @@ class _QRPageState extends State<QRPage> {
       (ui.Image img) => completer.complete(img),
     );
     return completer.future;
+  }
+
+  Widget _buildMmField({
+    required TextEditingController controller,
+    required String label,
+  }) {
+    return TextField(
+      controller: controller,
+      enabled: !_isPrinting,
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+      decoration: InputDecoration(
+        labelText: '$label (mm)',
+        labelStyle: const TextStyle(color: Colors.white70),
+        filled: true,
+        fillColor: Colors.white.withOpacity(0.08),
+        isDense: true,
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: Colors.white24),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(10),
+          borderSide: const BorderSide(color: Colors.white),
+        ),
+      ),
+    );
   }
 
   Future<bool> _onWillPop() async {
@@ -884,7 +984,66 @@ class _QRPageState extends State<QRPage> {
                               errorCorrectionLevel: QrErrorCorrectLevel.M,
                             ),
                           ),
-                          const SizedBox(height: 32),
+                          const SizedBox(height: 24),
+                          Container(
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withOpacity(0.12),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Label size (mm)',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  deviceName.isEmpty
+                                      ? 'Not Connected'
+                                      : deviceName,
+                                  style: TextStyle(
+                                    color:
+                                        macConnection.isEmpty
+                                            ? Colors.orangeAccent
+                                            : Colors.lightGreenAccent,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: _buildMmField(
+                                        controller: _paperWidthController,
+                                        label: 'Width',
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: _buildMmField(
+                                        controller: _paperHeightController,
+                                        label: 'Height',
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: _buildMmField(
+                                        controller: _qrSizeController,
+                                        label: 'QR',
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 24),
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 24,
@@ -909,9 +1068,11 @@ class _QRPageState extends State<QRPage> {
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               ElevatedButton.icon(
-                                onPressed: _printQRCode,
+                                onPressed: _isPrinting ? null : _printQRCode,
                                 icon: const Icon(Icons.print),
-                                label: const Text('Print QR Code'),
+                                label: Text(
+                                  _isPrinting ? 'Printing...' : 'Print QR Code',
+                                ),
                                 style: ElevatedButton.styleFrom(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 32,
