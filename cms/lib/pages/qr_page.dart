@@ -98,7 +98,9 @@ class _QRPageState extends State<QRPage> {
         double.tryParse(_qrSizeController.text.trim()) ?? _defaultQrSizeMm;
 
     if (widthMm <= 0 || heightMm <= 0 || qrSizeMm <= 0) {
-      throw StateError('Paper width, height and QR size must be greater than 0.');
+      throw StateError(
+        'Paper width, height and QR size must be greater than 0.',
+      );
     }
     if (widthMm > 72) {
       throw StateError(
@@ -630,9 +632,10 @@ class _QRPageState extends State<QRPage> {
 
   ui.Paragraph _buildParagraph(String text, ui.TextStyle style, int width) {
     final paragraphStyle = ui.ParagraphStyle(textAlign: TextAlign.center);
-    final paragraphBuilder = ui.ParagraphBuilder(paragraphStyle)
-      ..pushStyle(style)
-      ..addText(text);
+    final paragraphBuilder =
+        ui.ParagraphBuilder(paragraphStyle)
+          ..pushStyle(style)
+          ..addText(text);
     final paragraph = paragraphBuilder.build();
     paragraph.layout(ui.ParagraphConstraints(width: width.toDouble()));
     return paragraph;
@@ -692,11 +695,12 @@ class _QRPageState extends State<QRPage> {
     final textOutlineStyle = ui.TextStyle(
       fontSize: fontSize,
       fontWeight: ui.FontWeight.w900,
-      foreground: Paint()
-        ..color = Colors.black
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = max(1.5, fontSize / 14)
-        ..strokeJoin = StrokeJoin.round,
+      foreground:
+          Paint()
+            ..color = Colors.black
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = max(1.5, fontSize / 14)
+            ..strokeJoin = StrokeJoin.round,
     );
 
     final texts = <String>[
@@ -816,23 +820,59 @@ class _QRPageState extends State<QRPage> {
       controller: controller,
       enabled: !_isPrinting,
       keyboardType: const TextInputType.numberWithOptions(decimal: true),
-      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
       decoration: InputDecoration(
         labelText: '$label (mm)',
-        labelStyle: const TextStyle(color: Colors.white70),
-        filled: true,
-        fillColor: Colors.white.withOpacity(0.08),
         isDense: true,
         border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: Colors.white24),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(10),
-          borderSide: const BorderSide(color: Colors.white),
-        ),
       ),
+    );
+  }
+
+  Future<void> _showLabelSettingsDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) {
+        return AlertDialog(
+          title: const Text('Label size'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Defaults are 50 × 80 mm. Values must match the physical labels.',
+                  style: TextStyle(fontSize: 13),
+                ),
+                const SizedBox(height: 16),
+                _buildMmField(
+                  controller: _paperWidthController,
+                  label: 'Width',
+                ),
+                const SizedBox(height: 12),
+                _buildMmField(
+                  controller: _paperHeightController,
+                  label: 'Height',
+                ),
+                const SizedBox(height: 12),
+                _buildMmField(controller: _qrSizeController, label: 'QR'),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                _paperWidthController.text = '$_defaultPaperWidthMm';
+                _paperHeightController.text = '$_defaultPaperHeightMm';
+                _qrSizeController.text = '$_defaultQrSizeMm';
+              },
+              child: const Text('Reset'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Done'),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -930,14 +970,25 @@ class _QRPageState extends State<QRPage> {
         appBar: AppBar(
           backgroundColor: const Color(0xFF5522A3),
           actions: [
-            IconButton(
-              onPressed: () async {
-                bool granted = await requestNearbyDevicesPermission(context);
-                if (granted) {
-                  await selectPrinter();
-                }
-              },
-              icon: const Icon(Icons.print_outlined, color: Colors.white),
+            Row(
+              children: [
+                IconButton(
+                  onPressed: () async {
+                    bool granted = await requestNearbyDevicesPermission(
+                      context,
+                    );
+                    if (granted) {
+                      await selectPrinter();
+                    }
+                  },
+                  icon: const Icon(Icons.print_outlined, color: Colors.white),
+                ),
+
+                IconButton(
+                  onPressed: _isPrinting ? null : _showLabelSettingsDialog,
+                  icon: const Icon(Icons.settings, color: Colors.white),
+                ),
+              ],
             ),
           ],
         ),
@@ -982,65 +1033,6 @@ class _QRPageState extends State<QRPage> {
                               size: 280.0,
                               backgroundColor: Colors.white,
                               errorCorrectionLevel: QrErrorCorrectLevel.M,
-                            ),
-                          ),
-                          const SizedBox(height: 24),
-                          Container(
-                            padding: const EdgeInsets.all(16),
-                            decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.12),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text(
-                                  'Label size (mm)',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  deviceName.isEmpty
-                                      ? 'Not Connected'
-                                      : deviceName,
-                                  style: TextStyle(
-                                    color:
-                                        macConnection.isEmpty
-                                            ? Colors.orangeAccent
-                                            : Colors.lightGreenAccent,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: _buildMmField(
-                                        controller: _paperWidthController,
-                                        label: 'Width',
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: _buildMmField(
-                                        controller: _paperHeightController,
-                                        label: 'Height',
-                                      ),
-                                    ),
-                                    const SizedBox(width: 12),
-                                    Expanded(
-                                      child: _buildMmField(
-                                        controller: _qrSizeController,
-                                        label: 'QR',
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
                             ),
                           ),
                           const SizedBox(height: 24),
