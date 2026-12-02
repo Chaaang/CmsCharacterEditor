@@ -1,7 +1,8 @@
 import 'package:cms/api/api.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_colorpicker/flutter_colorpicker.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_colorpicker/flutter_colorpicker.dart';
 import 'dart:ui' as ui;
 import 'dart:async';
 import '../state/models.dart';
@@ -33,6 +34,9 @@ class _EditorPageState extends State<EditorPage> {
 
   // Global key for capturing the canvas
   final GlobalKey _canvasKey = GlobalKey();
+  // Full canvas size while the keyboard is closed. Used so we never capture
+  // while Android has shrunk the window for the soft keyboard.
+  Size? _restingCanvasSize;
 
   // Upload state
   bool _isUploading = false;
@@ -46,8 +50,8 @@ class _EditorPageState extends State<EditorPage> {
 
   // Timer state
   Timer? _timer;
-  int _remainingSeconds = 600; // 10 minutes in seconds
-  static const int _initialTimerSeconds = 600; // 10 minutes
+  int _remainingSeconds = 30; // 10 minutes in seconds
+  static const int _initialTimerSeconds = 30; // 10 minutes
   static const int _extendedTimerSeconds = 300; // 5 minutes
   static const String _password = '8833'; // Same password as QR page
 
@@ -130,7 +134,13 @@ class _EditorPageState extends State<EditorPage> {
                 ),
                 actions: [
                   TextButton(
-                    onPressed: () => Navigator.pop(context, false),
+                    onPressed: () {
+                      FocusManager.instance.primaryFocus?.unfocus();
+                      SystemChannels.textInput.invokeMethod<void>(
+                        'TextInput.hide',
+                      );
+                      Navigator.pop(context, false);
+                    },
                     child: const Text('Skip & Print QR'),
                   ),
                   FilledButton(
@@ -169,7 +179,58 @@ class _EditorPageState extends State<EditorPage> {
     }
   }
 
+  void _trackRestingCanvasSize() {
+    if (!mounted || MediaQuery.viewInsetsOf(context).bottom > 0) return;
+    final box = _canvasKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || box.size.isEmpty) return;
+
+    final size = box.size;
+    if (_restingCanvasSize == null ||
+        size.height > _restingCanvasSize!.height ||
+        size.width > _restingCanvasSize!.width) {
+      _restingCanvasSize = size;
+    }
+  }
+
+  /// Waits until the soft keyboard is gone and the canvas is back to the
+  /// full size recorded before the keyboard opened.
+  Future<void> _waitForFullCanvasLayout() async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    await SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
+
+    Size? lastSize;
+    var stableFrames = 0;
+
+    while (mounted) {
+      await WidgetsBinding.instance.endOfFrame;
+      _trackRestingCanvasSize();
+
+      final keyboardGone = MediaQuery.viewInsetsOf(context).bottom == 0;
+      final box = _canvasKey.currentContext?.findRenderObject() as RenderBox?;
+      if (!keyboardGone || box == null || !box.hasSize) {
+        lastSize = null;
+        stableFrames = 0;
+        continue;
+      }
+
+      final size = box.size;
+      final target = _restingCanvasSize;
+      final restored =
+          target == null ||
+          (size.width >= target.width - 1 && size.height >= target.height - 1);
+
+      if (restored && lastSize == size) {
+        stableFrames++;
+        if (stableFrames >= 2) return;
+      } else {
+        stableFrames = 0;
+        lastSize = size;
+      }
+    }
+  }
+
   Future<void> _proceedToQR() async {
+    await _waitForFullCanvasLayout();
     // Upload the canvas first, then navigate to QR page
     await _performUpload();
   }
@@ -541,6 +602,9 @@ class _EditorPageState extends State<EditorPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      // Keep the drawing canvas at full size while the password dialog
+      // keyboard is open, so capture/upload is never shrunk.
+      resizeToAvoidBottomInset: false,
       backgroundColor: const Color(0xFF5522A3),
       appBar: AppBar(
         leading: GestureDetector(
@@ -642,6 +706,10 @@ class _EditorPageState extends State<EditorPage> {
               padding: const EdgeInsets.all(12.0),
               child: LayoutBuilder(
                 builder: (context, constraints) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    _trackRestingCanvasSize();
+                  });
+
                   // On tablets, use transparent background since CharacterCanvas draws its own
                   final canvasArea =
                       constraints.maxWidth * constraints.maxHeight;
