@@ -11,6 +11,7 @@ class CharacterCanvas extends StatefulWidget {
   const CharacterCanvas({
     super.key,
     required this.design,
+    this.revision = 0,
     this.onPanStart,
     this.onPanUpdate,
     this.onPanEnd,
@@ -25,6 +26,11 @@ class CharacterCanvas extends StatefulWidget {
   });
 
   final CharacterDesign design;
+
+  /// Incremented by the parent when design collections are replaced externally
+  /// (for example undo/clear) so drawing caches can be invalidated without
+  /// destroying this widget and reloading its images.
+  final int revision;
   final void Function(Offset localPos)? onPanStart;
   final void Function(Offset localPos)? onPanUpdate;
   final VoidCallback? onPanEnd;
@@ -97,15 +103,11 @@ class _CharacterCanvasState extends State<CharacterCanvas> {
     if (oldWidget.design.faceImageBytes != widget.design.faceImageBytes) {
       _loadFaceImage();
     }
-    // Clear caches when strokes change
-    if (oldWidget.design.strokes.length != widget.design.strokes.length) {
-      _fillStrokeKeysCache.clear();
-      _strokePathCache.clear();
-      _strokePointCountCache.clear();
-      // Invalidate cached image when strokes change
-      _cachedStrokesImage?.dispose();
-      _cachedStrokesImage = null;
-      _cachedStrokesCount = 0;
+    // The design object is mutable, so oldWidget and widget can reference the
+    // same updated lists. The revision reliably signals undo/clear operations.
+    if (oldWidget.revision != widget.revision ||
+        oldWidget.design.strokes.length != widget.design.strokes.length) {
+      _invalidateStrokeCaches();
     }
 
     // Invalidate path cache for strokes that have changed
@@ -117,6 +119,15 @@ class _CharacterCanvasState extends State<CharacterCanvas> {
         _strokePointCountCache.remove(stroke);
       }
     }
+  }
+
+  void _invalidateStrokeCaches() {
+    _fillStrokeKeysCache.clear();
+    _strokePathCache.clear();
+    _strokePointCountCache.clear();
+    _cachedStrokesImage?.dispose();
+    _cachedStrokesImage = null;
+    _cachedStrokesCount = 0;
   }
 
   Future<void> _loadFaceImage() async {
@@ -544,7 +555,9 @@ class _CharacterCanvasState extends State<CharacterCanvas> {
               ..style = PaintingStyle.stroke
               ..strokeCap = StrokeCap.round
               ..strokeJoin = StrokeJoin.round
-              ..blendMode = BlendMode.srcOver; // Use normal blend mode for eraser (white color restores base)
+              ..blendMode =
+                  BlendMode
+                      .srcOver; // Use normal blend mode for eraser (white color restores base)
 
         if (stroke.points.isNotEmpty) {
           final path = Path();
@@ -936,7 +949,9 @@ class _CharacterPainter extends CustomPainter {
             ..style = PaintingStyle.stroke
             ..strokeCap = StrokeCap.round
             ..strokeJoin = StrokeJoin.round
-            ..blendMode = BlendMode.srcOver; // Use normal blend mode for eraser (white color restores base)
+            ..blendMode =
+                BlendMode
+                    .srcOver; // Use normal blend mode for eraser (white color restores base)
 
       if (stroke.points.isNotEmpty) {
         // Build path for current stroke being drawn

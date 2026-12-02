@@ -41,8 +41,9 @@ class _EditorPageState extends State<EditorPage> {
   // Upload state
   bool _isUploading = false;
 
-  // Bump this to force rebuilding the CharacterCanvas (clears internal caches)
-  int _canvasVersion = 0;
+  // Signals CharacterCanvas to clear drawing caches without recreating the
+  // widget or reloading the character face/mask images.
+  int _canvasRevision = 0;
 
   // Performance optimization: throttle setState during drawing
   int _pointsSinceLastUpdate = 0;
@@ -338,7 +339,7 @@ class _EditorPageState extends State<EditorPage> {
           (context) => AlertDialog(
             title: const Text('Clear Canvas'),
             content: const Text(
-              'Are you sure you want to clear all drawings and stickers? This cannot be undone.',
+              'Are you sure you want to clear all drawings and stickers?',
             ),
             actions: [
               TextButton(
@@ -347,11 +348,11 @@ class _EditorPageState extends State<EditorPage> {
               ),
               FilledButton(
                 onPressed: () {
+                  _saveToHistory();
                   setState(() {
                     widget.design.strokes.clear();
                     widget.design.stickers.clear();
-                    // Force CharacterCanvas to rebuild with a new State
-                    _canvasVersion++;
+                    _canvasRevision++;
                   });
 
                   Navigator.pop(context);
@@ -427,42 +428,38 @@ class _EditorPageState extends State<EditorPage> {
     }
   }
 
-  // Save current state to history (async to avoid blocking UI)
+  /// Stores the state immediately before an edit.
+  ///
+  /// Existing strokes and stickers are not mutated by the editor after they
+  /// are added, so copying the bounded lists is enough and avoids duplicating
+  /// every point in every historical stroke.
   void _saveToHistory() {
-    // Defer the expensive copy operation to avoid blocking the UI thread
-    Future.microtask(() {
-      if (!mounted) return;
+    final snapshot = _DesignSnapshot(
+      strokes: List<DrawStroke>.of(widget.design.strokes),
+      stickers: List<Sticker>.of(widget.design.stickers),
+    );
 
-      // Create a snapshot of current strokes and stickers
-      final snapshot = _DesignSnapshot(
-        strokes:
-            widget.design.strokes
-                .map(
-                  (s) => DrawStroke(
-                    points: List.from(s.points),
-                    color: s.color,
-                    strokeWidth: s.strokeWidth,
-                    isEraser: s.isEraser,
-                  ),
-                )
-                .toList(),
-        stickers:
-            widget.design.stickers
-                .map(
-                  (s) => Sticker(
-                    label: s.label,
-                    position: s.position,
-                    scale: s.scale,
-                    rotation: s.rotation,
-                  ),
-                )
-                .toList(),
-      );
+    _history.add(snapshot);
+    if (_history.length > _maxHistorySize) {
+      _history.removeAt(0);
+    }
+  }
 
-      _history.add(snapshot);
-      if (_history.length > _maxHistorySize) {
-        _history.removeAt(0); // Remove oldest
-      }
+  void _undo() {
+    if (_history.isEmpty || _isUploading) return;
+
+    final previous = _history.removeLast();
+    setState(() {
+      widget.design.strokes
+        ..clear()
+        ..addAll(previous.strokes);
+      widget.design.stickers
+        ..clear()
+        ..addAll(previous.stickers);
+      _currentStroke = null;
+      _selectedSticker = null;
+      _pointsSinceLastUpdate = 0;
+      _canvasRevision++;
     });
   }
 
@@ -657,6 +654,12 @@ class _EditorPageState extends State<EditorPage> {
         centerTitle: true,
         actions: [
           IconButton(
+            icon: const Icon(Icons.undo),
+            tooltip: 'Undo',
+            onPressed: _history.isEmpty || _isUploading ? null : _undo,
+            color: Colors.white,
+          ),
+          IconButton(
             icon: const Icon(Icons.delete),
             tooltip: 'Clear Canvas',
             onPressed: _clearCanvas,
@@ -731,8 +734,8 @@ class _EditorPageState extends State<EditorPage> {
                     child: RepaintBoundary(
                       key: _canvasKey,
                       child: CharacterCanvas(
-                        key: ValueKey(_canvasVersion),
                         design: widget.design,
+                        revision: _canvasRevision,
                         onPanStart: _startDraw,
                         onPanUpdate: _updateDraw,
                         onPanEnd: _endDraw,
