@@ -50,8 +50,8 @@ class _EditorPageState extends State<EditorPage> {
 
   // Timer state
   Timer? _timer;
-  int _remainingSeconds = 30; // 10 minutes in seconds
-  static const int _initialTimerSeconds = 30; // 10 minutes
+  int _remainingSeconds = 600; // 10 minutes in seconds
+  static const int _initialTimerSeconds = 600; // 10 minutes
   static const int _extendedTimerSeconds = 300; // 5 minutes
   static const String _password = '8833'; // Same password as QR page
 

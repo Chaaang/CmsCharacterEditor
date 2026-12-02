@@ -957,17 +957,19 @@ class _QRPageState extends State<QRPage> {
   Widget build(BuildContext context) {
     return PopScope(
       canPop: false,
+
       onPopInvoked: (didPop) async {
         if (!didPop) {
           final shouldExit = await _onWillPop();
           if (shouldExit && mounted) {
-            Navigator.of(context).pop();
+            Navigator.popUntil(context, (route) => route.isFirst);
           }
         }
       },
       child: Scaffold(
         backgroundColor: const Color(0xFF5522A3),
         appBar: AppBar(
+          automaticallyImplyLeading: false,
           backgroundColor: const Color(0xFF5522A3),
           actions: [
             Row(
