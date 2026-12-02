@@ -81,6 +81,11 @@ class _EditorPageState extends State<EditorPage> {
     });
   }
 
+  void _stopTimer() {
+    _timer?.cancel();
+    _timer = null;
+  }
+
   void _resetTimer({bool extend = false}) {
     _remainingSeconds = extend ? _extendedTimerSeconds : _initialTimerSeconds;
     _startTimer();
@@ -558,8 +563,8 @@ class _EditorPageState extends State<EditorPage> {
         Navigator.pop(context); // Close loading dialog
 
         if (url != null && url.isNotEmpty) {
-          // Navigate to QR page with the URL
-          //Navigator.of(context).pushNamed(QRPage.routeName, arguments: url);
+          // Editor stays under QR in the stack, so stop the timer explicitly.
+          _stopTimer();
 
           Navigator.push(
             context,
