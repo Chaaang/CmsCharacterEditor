@@ -266,12 +266,18 @@ class _EditorPageState extends State<EditorPage> {
     Color(0xFF8850C7),
   ];
 
-  // Activate eraser tool
-  void _activateEraser() {
+  /// Selects exactly one editing mode. Drawing tools cancel any pending
+  /// sticker placement so a pointer gesture cannot both draw and add a sticker.
+  void _selectTool(ToolType tool) {
     setState(() {
-      _tool = ToolType.eraser;
+      _tool = tool;
+      _selectedSticker = null;
+      _currentStroke = null;
     });
   }
+
+  // Activate eraser tool
+  void _activateEraser() => _selectTool(ToolType.eraser);
 
   void _startDraw(Offset p) {
     if (_tool == ToolType.brush || _tool == ToolType.eraser) {
@@ -397,7 +403,7 @@ class _EditorPageState extends State<EditorPage> {
   }
 
   void _placeStickerAt(Offset position) {
-    if (_selectedSticker != null) {
+    if (_tool == ToolType.move && _selectedSticker != null) {
       _saveToHistory(); // Save state before placing sticker
       setState(() {
         // Calculate text size to center the sticker on tap position
@@ -673,7 +679,7 @@ class _EditorPageState extends State<EditorPage> {
             tool: _tool,
             color: _color,
             stroke: _stroke,
-            onToolChanged: (t) => setState(() => _tool = t),
+            onToolChanged: _selectTool,
             onStrokeChanged: (v) => setState(() => _stroke = v),
             onEraserTap: _activateEraser,
             colors: _colors,
@@ -741,7 +747,9 @@ class _EditorPageState extends State<EditorPage> {
                         onPanEnd: _endDraw,
                         faceDraggable: false, // Don't show face image for now
                         onTap:
-                            _selectedSticker != null ? _placeStickerAt : null,
+                            _tool == ToolType.move && _selectedSticker != null
+                                ? _placeStickerAt
+                                : null,
                         onStickerTap:
                             _tool == ToolType.move
                                 ? _selectPlacedSticker
